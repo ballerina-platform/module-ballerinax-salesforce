@@ -24,12 +24,13 @@ type ContactId record {
 // The tests in this module create Contacts and remove them again in the delete tests. If an earlier
 // run was aborted or failed half way, those Contacts stay in the shared test org and the Salesforce
 // duplicate rules then reject the next run's inserts with DUPLICATES_DETECTED. Remove any such
-// leftovers before the suite starts.
+// leftovers before the suite starts. Every Contact these tests create has a "Professor Level 0N" Title
+// (Description is a long text field and cannot be used in a SOQL filter).
 @test:BeforeSuite
 function cleanupLeftoverContacts() returns error? {
     log:printInfo("restClient -> cleanup leftover bulk test Contacts");
     stream<ContactId, error?> leftovers = check restClient->query(
-        "SELECT Id FROM Contact WHERE Description LIKE 'Created_from_Ballerina_Sf_Bulk%'");
+        "SELECT Id FROM Contact WHERE Title LIKE 'Professor Level 0%'");
     string[] ids = [];
     check from ContactId c in leftovers
         do {
