@@ -9,10 +9,177 @@ on: pull_request
 env:
   JAVA_OPTS: ${{ secrets.JAVA_OPTS }} -DmaxYamlCodePoints=99999999
 
+# This is a copy of ballerina-platform/ballerina-library/.github/workflows/pr-build-connector-template.yml
+# with one change: the extra JDK compatibility build waits for the main build and runs its legs one at a
+# time (see ubuntu-build-extra), because both use the same Salesforce test org. Folded back into the
+# shared template, behind an opt-in flag, once other connectors need the same.
 jobs:
-  call_workflow:
-    name: Run PR Build Workflow
-    if: ${{ github.repository_owner == 'ballerina-platform' }}
-    uses: ballerina-platform/ballerina-library/.github/workflows/pr-build-connector-template.yml@main
-    secrets: inherit
-    
+    ubuntu-build:
+        name: Run PR Build Workflow / Build
+        if: ${{ github.repository_owner == 'ballerina-platform' }}
+        runs-on: ubuntu-22.04
+        concurrency:
+          group: ${{ github.head_ref }}-ubuntu-build
+          cancel-in-progress: true
+        steps:
+            - name: Checkout Repository
+              uses: actions/checkout@v3
+
+            - name: Get Ballerina Version
+              run: |
+                LANG_VERSION=$(grep -w 'ballerinaLangVersion' gradle.properties | cut -d= -f2 | tr -d '[:space:]')
+                # The ballerina-gradle-plugin's own isTimeStampVersion check (any hyphen in the
+                # version) is what decides whether it builds this connector against the "nightly"
+                # Docker image instead of a released one - setup-ballerina needs to match that here,
+                # since no distribution zip is published for a timestamped snapshot version.
+                if [[ -z "$LANG_VERSION" ]]; then
+                  BAL_VERSION="latest"
+                elif [[ "$LANG_VERSION" == *-* ]]; then
+                  BAL_VERSION="nightly"
+                else
+                  BAL_VERSION="$LANG_VERSION"
+                fi
+                echo "BAL_VERSION=$BAL_VERSION" >> $GITHUB_ENV
+                echo "Ballerina Version: $BAL_VERSION"
+
+            - name: Set Up Ballerina
+              uses: ballerina-platform/setup-ballerina@v1.1.5
+              with:
+                version: ${{ env.BAL_VERSION }}
+
+            - name: Resolve Java version
+              id: resolve-java
+              uses: ballerina-platform/ballerina-library/.github/actions/resolve-java-version@main
+
+            - name: Set up JDK ${{ steps.resolve-java.outputs.java-version }}
+              uses: actions/setup-java@v3
+              with:
+                distribution: 'temurin'
+                java-version: ${{ steps.resolve-java.outputs.java-version }}
+
+            - name: Set ENV Variables
+              run: |
+                echo -e '${{ toJson(secrets) }}' | jq -r 'to_entries[] | .key + "=" + .value' >> $GITHUB_ENV
+                echo "CENTRAL_VERBOSE_ENABLED=true" >> $GITHUB_ENV
+
+            - name: Build the Package
+              env:
+                packageUser: ${{ github.actor }}
+                packagePAT: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                ./gradlew build -x test
+                ./gradlew test
+
+            - name: Generate CodeCov Report
+              uses: codecov/codecov-action@v5
+              with:
+                token: ${{ secrets.CODECOV_TOKEN }}
+                slug: ballerina-platform/${{ github.event.repository.name }}
+
+    # ubuntu-build above stays exactly as it was pre-Java25 (single job, no matrix, fixed check
+    # name) so existing required-status-check config in consuming repos keeps working unchanged.
+    # Extra JDK-tier compatibility legs (only added for PRs targeting the default branch while it
+    # isn't yet on the newest tier) run here instead, as a separate matrixed job nothing depends on
+    # as a required check.
+    determine-extra-matrix:
+        name: Run PR Build Workflow / Determine Extra Java/Lang Version Matrix
+        if: ${{ github.repository_owner == 'ballerina-platform' }}
+        runs-on: ubuntu-latest
+        outputs:
+            matrix: ${{ steps.set-matrix.outputs.matrix }}
+        steps:
+            - name: Checkout Repository
+              uses: actions/checkout@v3
+
+            - name: Resolve current Java version
+              id: current
+              uses: ballerina-platform/ballerina-library/.github/actions/resolve-java-version@main
+
+            - name: Determine matrix
+              id: set-matrix
+              run: |
+                IS_DEFAULT_BRANCH=false
+                if [ "${{ github.base_ref }}" = "${{ github.event.repository.default_branch }}" ]; then
+                  IS_DEFAULT_BRANCH=true
+                fi
+
+                # Each JDK tier's entry is the first Ballerina lang version that requires it - used
+                # to test a tier above the module's current one against a real distribution for
+                # that tier, not just the current distribution rebuilt under a newer JDK.
+                JAVA_TIERS=(11 17 21 25)
+                DEFAULT_LANG_VERSIONS=("" "2201.8.0" "2201.11.0" "2201.14.0")
+
+                CURRENT_JAVA="${{ steps.current.outputs.java-version }}"
+                CURRENT_INDEX=0
+                for i in "${!JAVA_TIERS[@]}"; do
+                  if [ "${JAVA_TIERS[$i]}" = "$CURRENT_JAVA" ]; then
+                    CURRENT_INDEX=$i
+                  fi
+                done
+                LAST_INDEX=$(( ${#JAVA_TIERS[@]} - 1 ))
+
+                LEGS=""
+                if [ "$IS_DEFAULT_BRANCH" = "true" ]; then
+                  # every tier strictly above the module's current one, up through the newest tier
+                  # (seq prints nothing, without erroring, when current is already the newest)
+                  for i in $(seq $(( CURRENT_INDEX + 1 )) "$LAST_INDEX"); do
+                    JV="${JAVA_TIERS[$i]}"
+                    LV="${DEFAULT_LANG_VERSIONS[$i]}"
+                    # setup-ballerina downloads a real dist.ballerina.io release for a released
+                    # lang-version, but a timestamped snapshot (used to resolve the ballerina-runtime
+                    # Gradle dependency ahead of a real release) has no distribution zip published -
+                    # mirror the ballerina-gradle-plugin's own isTimeStampVersion check (any hyphen)
+                    # and fall back to the "nightly" build for that case.
+                    SETUP_VERSION="$LV"
+                    if [[ "$LV" == *-* ]]; then
+                      SETUP_VERSION="nightly"
+                    fi
+                    LEG="{\"java-version\":\"$JV\",\"lang-version\":\"$LV\",\"setup-ballerina-version\":\"$SETUP_VERSION\"}"
+                    LEGS="${LEGS:+$LEGS,}$LEG"
+                  done
+                fi
+                echo "matrix=[$LEGS]" >> "$GITHUB_OUTPUT"
+
+    ubuntu-build-extra:
+        name: Run PR Build Workflow / Build (Extra JDK Compatibility)
+        # The tests run against one shared Salesforce org, so this job must not overlap with the main
+        # build (or with its own legs): the two used to delete and duplicate each other's Contacts.
+        # !cancelled() keeps the legs running, and reporting, when the main build fails.
+        needs: [determine-extra-matrix, ubuntu-build]
+        runs-on: ubuntu-22.04
+        if: ${{ !cancelled() && github.repository_owner == 'ballerina-platform' && needs.determine-extra-matrix.outputs.matrix != '[]' }}
+        strategy:
+          fail-fast: false
+          max-parallel: 1
+          matrix:
+            include: ${{ fromJSON(needs.determine-extra-matrix.outputs.matrix) }}
+        steps:
+            - name: Checkout Repository
+              uses: actions/checkout@v3
+
+            - name: Override Ballerina Lang version
+              run: perl -pi -e "s/^\s*ballerinaLangVersion=.*/ballerinaLangVersion=${{ matrix.lang-version }}/" gradle.properties
+
+            - name: Set Up Ballerina
+              uses: ballerina-platform/setup-ballerina@v1.1.5
+              with:
+                version: ${{ matrix.setup-ballerina-version }}
+
+            - name: Set up JDK ${{ matrix.java-version }}
+              uses: actions/setup-java@v3
+              with:
+                distribution: 'temurin'
+                java-version: ${{ matrix.java-version }}
+
+            - name: Set ENV Variables
+              run: |
+                echo -e '${{ toJson(secrets) }}' | jq -r 'to_entries[] | .key + "=" + .value' >> $GITHUB_ENV
+                echo "CENTRAL_VERBOSE_ENABLED=true" >> $GITHUB_ENV
+
+            - name: Build the Package
+              env:
+                packageUser: ${{ github.actor }}
+                packagePAT: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                ./gradlew build -x test
+                ./gradlew test
