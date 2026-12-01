@@ -27,8 +27,28 @@ type ContactId record {
 // leftovers before the suite starts. Every Contact these tests create has a "Professor Level 0N" Title
 // (Description is a long text field and cannot be used in a SOQL filter).
 @test:BeforeSuite
-function cleanupLeftoverContacts() returns error? {
+function cleanupLeftoverContacts() {
     log:printInfo("restClient -> cleanup leftover bulk test Contacts");
+    // Best effort: a failed cleanup must not stop the suite or hide the real test results.
+    string[]|error ids = findLeftoverContactIds();
+    if ids is error {
+        log:printWarn("Could not query leftover Contacts: " + ids.message());
+        return;
+    }
+    int removed = 0;
+    foreach string id in ids {
+        error? result = restClient->delete("Contact", id);
+        if result is error {
+            log:printWarn("Could not delete leftover Contact " + id + ": " + result.message());
+        } else {
+            removed += 1;
+        }
+    }
+    log:printInfo("Removed " + removed.toString() + " of " + ids.length().toString()
+        + " leftover bulk test Contact(s)");
+}
+
+function findLeftoverContactIds() returns string[]|error {
     stream<ContactId, error?> leftovers = check restClient->query(
         "SELECT Id FROM Contact WHERE Title LIKE 'Professor Level 0%'");
     string[] ids = [];
@@ -36,12 +56,5 @@ function cleanupLeftoverContacts() returns error? {
         do {
             ids.push(c.Id);
         };
-    foreach string id in ids {
-        error? result = restClient->delete("Contact", id);
-        if result is error {
-            // Best effort: a failed cleanup must not hide the real test results.
-            log:printWarn("Could not delete leftover Contact " + id + ": " + result.message());
-        }
-    }
-    log:printInfo("Removed " + ids.length().toString() + " leftover bulk test Contact(s)");
+    return ids;
 }
