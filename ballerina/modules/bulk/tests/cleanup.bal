@@ -13,6 +13,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+//
 import ballerina/log;
 import ballerina/test;
 
@@ -20,14 +21,14 @@ type ContactId record {
     string Id;
 };
 
-// The Bulk API insert tests create Contacts that are removed again by the AfterSuite in
-// bulk_csv_delete.bal. If a previous run was aborted or failed half way, those Contacts stay in
-// the shared test org and the Salesforce duplicate rules then reject the next run's inserts with
-// DUPLICATES_DETECTED. Remove any such leftovers before the suite starts.
+// The tests in this module create Contacts and remove them again in the delete tests. If an earlier
+// run was aborted or failed half way, those Contacts stay in the shared test org and the Salesforce
+// duplicate rules then reject the next run's inserts with DUPLICATES_DETECTED. Remove any such
+// leftovers before the suite starts.
 @test:BeforeSuite
-function cleanupLeftoverBulkContacts() returns error? {
-    log:printInfo("baseClient -> cleanup leftover bulk test Contacts");
-    stream<ContactId, error?> leftovers = check baseClient->query(
+function cleanupLeftoverContacts() returns error? {
+    log:printInfo("restClient -> cleanup leftover bulk test Contacts");
+    stream<ContactId, error?> leftovers = check restClient->query(
         "SELECT Id FROM Contact WHERE Description LIKE 'Created_from_Ballerina_Sf_Bulk%'");
     string[] ids = [];
     check from ContactId c in leftovers
@@ -35,7 +36,7 @@ function cleanupLeftoverBulkContacts() returns error? {
             ids.push(c.Id);
         };
     foreach string id in ids {
-        error? result = baseClient->delete("Contact", id);
+        error? result = restClient->delete("Contact", id);
         if result is error {
             // Best effort: a failed cleanup must not hide the real test results.
             log:printWarn("Could not delete leftover Contact " + id + ": " + result.message());
