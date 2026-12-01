@@ -336,8 +336,15 @@ isolated function mergeJson(json[] list1, json[] list2) returns json[] {
 }
 
 isolated function mergeXml(xml list1, xml list2) returns xml {
-    xmllib:Element list1ele = <xmllib:Element>list1;
-    xmllib:Element list2ele = <xmllib:Element>list2;
+    // The parsed payload can be a sequence (for example an element plus surrounding whitespace text),
+    // which cannot be cast to a single Element, so work on the first element of each.
+    xml list1elements = list1.elements();
+    xml list2elements = list2.elements();
+    if list1elements.length() == 0 || list2elements.length() == 0 {
+        return list1;
+    }
+    xmllib:Element list1ele = <xmllib:Element>list1elements[0];
+    xmllib:Element list2ele = <xmllib:Element>list2elements[0];
     list1ele.setChildren(list1ele.getChildren().elements() + list2ele.getChildren().elements());
     return list1ele;
 }
