@@ -10,6 +10,7 @@ This file contains all the notable changes done to the Ballerina Salesforce pack
 ### Changed
 
 - [Update the bundled `org.json` library to 20260719](https://github.com/ballerina-platform/ballerina-library/issues/9645)
+- [Refresh `Dependencies.toml` to the latest patch versions of the Ballerina standard library dependencies (including `http` 2.14.14)](https://github.com/ballerina-platform/ballerina-library/issues/9645)
 
 
 ## [8.6.0] - 2026-04-22
